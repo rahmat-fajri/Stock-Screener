@@ -1,0 +1,13 @@
+{
+  "symbol": "TRIS",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:53:38+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "5c657a2f5764f03211f0955e2cad12b772dd2255"
+}

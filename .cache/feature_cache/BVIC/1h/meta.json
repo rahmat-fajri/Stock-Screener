@@ -1,0 +1,13 @@
+{
+  "symbol": "BVIC",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:49:10+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "9c242b7f1a917f068181e9a60d0e6bc00e5eb1e7"
+}

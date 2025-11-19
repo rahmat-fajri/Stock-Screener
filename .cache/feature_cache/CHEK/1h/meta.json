@@ -1,0 +1,13 @@
+{
+  "symbol": "CHEK",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:52:50+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "996b01fce65757c7bdf732f6b08f7b88a0a1ad19"
+}

@@ -1,0 +1,13 @@
+{
+  "symbol": "BEBS",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:50:05+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "46d638cea28171f12cbe1e033d84ddbf693d7f8b"
+}

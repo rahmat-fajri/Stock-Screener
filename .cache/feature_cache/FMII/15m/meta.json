@@ -1,0 +1,13 @@
+{
+  "symbol": "FMII",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:52:38+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "b76e5450ebe5f490c7ef4c8db836fc86e26474b7"
+}

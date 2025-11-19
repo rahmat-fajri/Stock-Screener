@@ -1,0 +1,13 @@
+{
+  "symbol": "CPIN",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:48:06+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "d61fb90d81efc02eab3c003e9a67d1517bec1b87"
+}

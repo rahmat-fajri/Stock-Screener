@@ -1,0 +1,13 @@
+{
+  "symbol": "IMJS",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:50:26+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "8d3647982d1be87d8b58ef6d5c571aeba73ae885"
+}

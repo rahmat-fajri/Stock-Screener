@@ -1,0 +1,13 @@
+{
+  "symbol": "WICO",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:48:54+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "9f6386f524a7089d6be3ffe7db1a14132fb95b56"
+}

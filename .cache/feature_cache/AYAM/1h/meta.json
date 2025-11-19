@@ -1,0 +1,13 @@
+{
+  "symbol": "AYAM",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:48:24+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "5cad4e9649cbff3406d72e2c1eaf3e0adb2e92bd"
+}

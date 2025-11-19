@@ -1,0 +1,13 @@
+{
+  "symbol": "INCF",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:54:02+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "0d6c26d66f6439b6a4e6837f7cd43ccb775baadc"
+}

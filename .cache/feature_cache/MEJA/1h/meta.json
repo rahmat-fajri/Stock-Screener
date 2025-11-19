@@ -1,0 +1,13 @@
+{
+  "symbol": "MEJA",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:53:38+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "b3cd6222bfec4823cad281c32c43a7cb45618c58"
+}

@@ -1,0 +1,13 @@
+{
+  "symbol": "MAYA",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:54:21+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "d74ad2952f724b735b5da6c0246fad42478b2a7e"
+}

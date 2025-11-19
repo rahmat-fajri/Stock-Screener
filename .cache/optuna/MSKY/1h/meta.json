@@ -1,0 +1,12 @@
+{
+  "symbol": "MSKY",
+  "interval": "1h",
+  "start_ts": "2025-09-25T16:00:00+07:00",
+  "end_ts": "2025-10-29T16:00:00+07:00",
+  "built_at": "2025-11-02T13:13:41+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": false
+  }
+}

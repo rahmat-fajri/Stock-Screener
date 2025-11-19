@@ -1,0 +1,13 @@
+{
+  "symbol": "KAEF",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:47:46+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "1a125568cb67bf4c7f56428902e39c8b2dfa86de"
+}

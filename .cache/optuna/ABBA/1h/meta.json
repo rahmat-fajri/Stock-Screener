@@ -1,0 +1,13 @@
+{
+  "symbol": "ABBA",
+  "interval": "1h",
+  "start_ts": "2025-10-07T16:00:00+07:00",
+  "end_ts": "2025-11-10T16:00:00+07:00",
+  "built_at": "2025-11-12T21:56:58+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": false
+  },
+  "params_hash": "458ebb25d892de72b91ba90306f6235c3a4e21ef"
+}

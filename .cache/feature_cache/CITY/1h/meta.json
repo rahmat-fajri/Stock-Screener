@@ -1,0 +1,13 @@
+{
+  "symbol": "CITY",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:47:49+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "fdfb3d4c39985178c7a88edd7e4bc2dd8db94a6f"
+}

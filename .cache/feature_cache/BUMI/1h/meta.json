@@ -1,0 +1,13 @@
+{
+  "symbol": "BUMI",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:48:34+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "a0d28aa1817e8db98a33305267820714ad83cb6b"
+}

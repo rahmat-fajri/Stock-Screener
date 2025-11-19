@@ -1,0 +1,13 @@
+{
+  "symbol": "DMMX",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:47:57+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "f171763ac5755b9ff3a612af3b7d0664e82f906b"
+}

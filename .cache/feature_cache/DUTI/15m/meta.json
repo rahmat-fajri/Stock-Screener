@@ -1,0 +1,13 @@
+{
+  "symbol": "DUTI",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:54:55+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "92e1d2040ca8fb80a7080199723b68404461ffbd"
+}

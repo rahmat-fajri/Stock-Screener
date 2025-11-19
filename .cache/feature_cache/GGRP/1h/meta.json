@@ -1,0 +1,13 @@
+{
+  "symbol": "GGRP",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:47:31+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "5622e4247de6f7f9e617e9328dfc7e694f11f2ff"
+}

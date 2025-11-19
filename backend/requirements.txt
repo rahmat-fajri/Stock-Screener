@@ -1,0 +1,33 @@
+# Web API
+fastapi>=0.111
+uvicorn[standard]>=0.30
+starlette>=0.37
+
+# Core
+pydantic>=2.7
+pydantic-settings>=2.2
+python-dotenv>=1.0
+
+# DB
+SQLAlchemy>=2.0
+psycopg2-binary>=2.9
+
+# Data & compute
+numpy>=1.26
+pandas>=2.2
+python-dateutil>=2.9
+tqdm>=4.66
+
+# Market data (opsional umum)
+yfinance>=0.2
+
+# Optimization
+optuna>=3.6
+
+# Celery & monitoring
+celery>=5.4
+redis>=5.0
+flower>=2.0
+
+# SSE untuk progress
+sse-starlette>=2.1

@@ -1,0 +1,13 @@
+{
+  "symbol": "DEAL",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:47:46+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "63f2c643ce5c4c86ff696ff974bcb595a11ada62"
+}

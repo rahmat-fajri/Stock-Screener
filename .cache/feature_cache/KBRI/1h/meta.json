@@ -1,0 +1,13 @@
+{
+  "symbol": "KBRI",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:48:07+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "42b007ccc7408f9c10c15e633153ef4354b72b3c"
+}

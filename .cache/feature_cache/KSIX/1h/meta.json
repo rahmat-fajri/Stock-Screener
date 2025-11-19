@@ -1,0 +1,13 @@
+{
+  "symbol": "KSIX",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:50:00+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "a937b12262b5607a5e3eaf001cd470b0350f2ed2"
+}

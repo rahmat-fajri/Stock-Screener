@@ -1,0 +1,13 @@
+{
+  "symbol": "IATA",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:55:12+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "f56721243c9b244c4866916df5a3dbfa7f0ab017"
+}

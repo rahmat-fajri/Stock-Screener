@@ -1,0 +1,13 @@
+{
+  "symbol": "EMTK",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:49:37+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "e51352caa8d3a68d60570079cee60b76e9e0285e"
+}

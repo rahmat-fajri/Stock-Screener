@@ -1,0 +1,13 @@
+{
+  "symbol": "LCKM",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:47:28+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "b75a480e99aa7f2b72ef8c69fd497cf8452fa61a"
+}

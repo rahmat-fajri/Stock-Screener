@@ -1,0 +1,13 @@
+{
+  "symbol": "BBSI",
+  "interval": "1h",
+  "start_ts": "2025-11-02T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:49:15+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "86b76dbe8716a661a69b6d220c38f1003a1bf2d9"
+}

@@ -1,0 +1,13 @@
+{
+  "symbol": "LPKR",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:47:39+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "c9ca4f8cc1de241f94f5ff6a94660beec63d40ea"
+}

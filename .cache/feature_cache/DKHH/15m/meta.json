@@ -1,0 +1,13 @@
+{
+  "symbol": "DKHH",
+  "interval": "15m",
+  "start_ts": "2025-11-10T23:59:59.999000+07:00",
+  "end_ts": "2025-11-15T23:59:59.999000+07:00",
+  "built_at": "2025-11-15T16:52:52+07:00",
+  "compute_subset": true,
+  "incremental": {
+    "enabled": true,
+    "only_delta": true
+  },
+  "params_hash": "ff4f1c25599548f83823b6519e869b76323ad8fe"
+}
