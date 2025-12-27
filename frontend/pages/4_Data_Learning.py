@@ -631,6 +631,17 @@ with tab_learn:
             feature_cache_dir = st.text_input("Feature cache dir", ".cache/feature_cache")
         with rt3:
             lookback_bars_ui = st.number_input("Runtime lookback_bars", 100, 5000, 600, 50)
+            # NEW: max_workers dari UI
+            max_workers_default = int(st.session_state.get("rt_max_workers", 4))
+            max_workers_ui = st.number_input(
+                "Max parallel workers",
+                min_value=1,
+                max_value=32,
+                value=max_workers_default,
+                step=1,
+                help="Jumlah maksimum worker paralel untuk WFO di backend. Sesuaikan dengan jumlah CPU/worker Celery."
+            )
+            st.session_state["rt_max_workers"] = int(max_workers_ui)
 
         # ✅ NEW: Only-Delta flag – force backend to reject full rebuild
         only_delta_flag = st.checkbox(
@@ -787,7 +798,7 @@ with tab_learn:
                     "ensure_fetch_before_wfo": bool(ensure_fetch),
                     "compute_subset": bool(compute_subset_flag),
                     "feature_cache_dir": feature_cache_dir,
-                    "max_workers": 1,
+                    "max_workers": int(max_workers_ui),  # ⬅️ dari UI
                     "lookback_bars": int(lookback_bars_ui),
                     "log_every_pct": 10 if speed_mode == "Fast" else 5,
                 }

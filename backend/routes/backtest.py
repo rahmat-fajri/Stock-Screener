@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Dict, Any, Tuple, Optional, List
 from datetime import datetime, timezone
+import os
+
 import numpy as np
 import pandas as pd
 
@@ -39,8 +41,9 @@ except Exception:
 # Defaults biaya/friksi (bisa dituning dari env bila mau)
 # ======================================================================================
 
-_BASE_SLIPPAGE = float(0.0005)   # 5 bps per side
-_BASE_FEE      = float(0.0003)   # 3 bps per side
+_BASE_SLIPPAGE = float(os.getenv("BT_SLIPPAGE", "0.0005"))  # 5 bps per side
+_BASE_FEE = float(os.getenv("BT_FEE", "0.0003"))            # 3 bps per side
+
 
 # ======================================================================================
 # Safe converters
@@ -76,6 +79,9 @@ def _to_opt_int(x: Any) -> Optional[int]:
 # ======================================================================================
 
 def _to_dt(x: Optional[str | datetime]) -> Optional[datetime]:
+    """
+    Konversi ke datetime naive UTC (agar konsisten di slicing).
+    """
     if not x:
         return None
     if isinstance(x, datetime):
@@ -92,7 +98,7 @@ def _to_dt(x: Optional[str | datetime]) -> Optional[datetime]:
                 dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
             return dt
         dt = datetime.strptime(s, "%Y-%m-%d")
-        return dt.replace(hour=23, minute=59, second=59, microsecond=999000)  # noqa
+        return dt.replace(hour=23, minute=59, second=59, microsecond=999000)
     except Exception:
         try:
             dt = datetime.fromisoformat(s)
@@ -173,9 +179,9 @@ def _normalize_atr_inplace(cols: Dict[str, np.ndarray]) -> None:
         if not needed:
             return
         high = cols["high"].astype("float64", copy=False)
-        low  = cols["low"].astype("float64", copy=False)
+        low = cols["low"].astype("float64", copy=False)
         h = np.where(np.isfinite(high) & (high > 0), high, np.nan)
-        l = np.where(np.isfinite(low)  & (low  > 0), low,  np.nan)
+        l = np.where(np.isfinite(low) & (low > 0), low, np.nan)
         c = np.where(np.isfinite(close) & (close > 0), close, np.nan)
         prev_c = np.concatenate(([c[0]], c[:-1]))
         tr1 = h - l
@@ -196,7 +202,6 @@ def _normalize_atr_inplace(cols: Dict[str, np.ndarray]) -> None:
     ratio = (med_atr / med_close) if (np.isfinite(med_atr) and np.isfinite(med_close) and med_close > 0) else np.nan
     if not np.isfinite(ratio) or ratio > 0.25:
         atr_abs = _atr_from_close_diff(close, 14, med_close)
-        med_atr = float(np.nanmedian(atr_abs)) if atr_abs.size else med_atr
 
     min_atr = (med_close * 1e-6) if np.isfinite(med_close) and med_close > 0 else 1e-6
     atr_abs = np.where(~np.isfinite(atr_abs), min_atr, atr_abs)
@@ -271,14 +276,17 @@ def _logical_reduce(masks: List[np.ndarray], op: str, n: int) -> np.ndarray:
         out &= m.astype(bool)
     return out
 
-# (snip) — _signals_from_group_choices & _generate_signals_simple tak berubah
-# -------------------------------------------------------------------------------------
 
 def _signals_from_group_choices(arr: Dict[str, np.ndarray], params: Dict[str, Any]) -> np.ndarray:
-    # ... (tidak berubah dari versi Anda; dipotong demi ringkas)
-    # << PASTE seluruh fungsi dari versi Anda tanpa perubahan >>
+    """
+    Catatan perbaikan:
+    - Default tetap "strict": jika choice meminta indikator tertentu tapi kolomnya tidak ada,
+      maka mask = False (ini menjaga konsistensi).
+    - Namun evaluator WFO akan punya fallback bila strict menghasilkan 0 trade.
+    """
     close = _as_float(arr["close"])
     n = close.size
+
     # TREND
     trend_choice = str(params.get("trend.choice", "") or "").strip()
     if trend_choice == "" or trend_choice.lower() == "none":
@@ -456,21 +464,22 @@ def _signals_from_group_choices(arr: Dict[str, np.ndarray], params: Dict[str, An
     triggers_ok = _logical_reduce(trig_masks, tl, n) if trig_masks else _true_mask(n)
 
     filter_masks: List[np.ndarray] = []
-    if 'trend.choice' in params and not str(params['trend.choice']).lower() in ("", "none"):
+    if "trend.choice" in params and str(params.get("trend.choice", "")).lower() not in ("", "none"):
         filter_masks.append(trend_ok)
-    if 'volatility.choice' in params and not str(params['volatility.choice']).lower() in ("", "none"):
+    if "volatility.choice" in params and str(params.get("volatility.choice", "")).lower() not in ("", "none"):
         filter_masks.append(vol_ok)
     filters_ok = _logical_reduce(filter_masks, "AND", n)
 
     confirm_masks: List[np.ndarray] = []
-    if 'strength.choice' in params and not str(params['strength.choice']).lower() in ("", "none"):
+    if "strength.choice" in params and str(params.get("strength.choice", "")).lower() not in ("", "none"):
         confirm_masks.append(strength_ok)
-    if 'volume.choice' in params and not str(params['volume.choice']).lower() in ("", "none"):
+    if "volume.choice" in params and str(params.get("volume.choice", "")).lower() not in ("", "none"):
         confirm_masks.append(volu_ok)
     confirms_ok = _logical_reduce(confirm_masks, "AND", n)
 
     cond = triggers_ok & filters_ok & confirms_ok & min_price_ok
     return cond.astype(np.int8)
+
 
 def _generate_signals_simple(arr: Dict[str, np.ndarray], params: Dict[str, Any]) -> np.ndarray:
     close = _safe_col(arr, "close")
@@ -482,6 +491,7 @@ def _generate_signals_simple(arr: Dict[str, np.ndarray], params: Dict[str, Any])
     adx_min = _to_float(params.get("ADX.min", params.get("ADX_min")), 18.0)
     cond = (close > ema_fast) & (ema_fast > ema_slow) & (rsi >= rsi_buy) & (adx >= adx_min)
     return cond.astype(np.int8)
+
 
 def _merge_trade_params(params: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
@@ -506,9 +516,9 @@ def _apply_costs_rr(rr: np.ndarray, entry: np.ndarray, risk: np.ndarray, *, slip
       rr_adj = rr - cost_frac * (entry / risk)
     """
     cost_frac = 2.0 * (float(slippage) + float(fee_per_side))
-    # lindungi div-by-zero
     risk_safe = np.maximum(risk, 1e-12)
     return rr - (cost_frac * (entry / risk_safe))
+
 
 def _eval_core(
         arr: Dict[str, np.ndarray],
@@ -587,6 +597,7 @@ def _eval_core(
         "avg_rr": avg_rr, "win_rate": win_rate, "pf": pf, "max_dd": max_dd,
     }
 
+
 def _eval_core_percent(
         arr: Dict[str, np.ndarray],
         sig: np.ndarray,
@@ -651,6 +662,7 @@ def _eval_core_percent(
     return {"ntrades": ntrades, "wins": wins, "losses": losses, "timeouts": timeouts,
             "avg_rr": avg_rr, "win_rate": win_rate, "pf": pf, "max_dd": max_dd}
 
+
 def _eval_core_bars(
         arr: Dict[str, np.ndarray],
         sig: np.ndarray,
@@ -698,6 +710,7 @@ def _eval_core_bars(
     return {"ntrades": ntrades, "wins": wins, "losses": timeouts - wins, "timeouts": timeouts,
             "avg_rr": avg_rr, "win_rate": win_rate, "pf": pf, "max_dd": max_dd}
 
+
 def _eval_trade_generic(
         arr: Dict[str, np.ndarray],
         sig: np.ndarray,
@@ -730,6 +743,7 @@ def _eval_trade_generic(
                       tp_atr=float(tp_atr), sl_atr=float(sl_atr), max_hold=int(max_hold),
                       slippage=float(slippage), fee_per_side=float(fee_per_side))
 
+
 def _eval_trade_vectorized(
         arr: Dict[str, np.ndarray],
         sig: np.ndarray,
@@ -738,9 +752,9 @@ def _eval_trade_vectorized(
         sl_atr: float = 1.0,
         max_hold: int = 20,
 ) -> Dict[str, Any]:
-    # kompat lama — gunakan default biaya dasar
     return _eval_core(arr, sig, tp_atr=tp_atr, sl_atr=sl_atr, max_hold=max_hold,
                       slippage=_BASE_SLIPPAGE, fee_per_side=_BASE_FEE)
+
 
 def _eval_trade_vectorized_details(
         arr: Dict[str, np.ndarray],
@@ -763,7 +777,7 @@ def _dynamic_lookback(params: Dict[str, Any]) -> int:
         return _to_int(params.get(name), default)
     ema_slow = _iv("EMA.slow", 50)
     hma_len = _iv("HMA.length", 0)
-    bb_len  = _iv("BB.length", 0)
+    bb_len = _iv("BB.length", 0)
     don_len = _iv("Donchian.length", 0)
     vwap_len = _iv("VWAP_Bands.length", 0)
     lookback = max(400, ema_slow * 6, hma_len * 5, bb_len * 5, don_len * 3, vwap_len * 2)
@@ -778,9 +792,21 @@ def _tzsafe_slice_frame(df_feat: pd.DataFrame, st: Optional[datetime], et: Optio
         et_loc = pd.Timestamp(et, tz="UTC").tz_convert(idx.tz) if et is not None else None
     else:
         st_loc, et_loc = st, et
-    if st_loc is not None: df_feat = df_feat[df_feat.index >= st_loc]
-    if et_loc is not None: df_feat = df_feat[df_feat.index <= et_loc]
+    if st_loc is not None:
+        df_feat = df_feat[df_feat.index >= st_loc]
+    if et_loc is not None:
+        df_feat = df_feat[df_feat.index <= et_loc]
     return df_feat
+
+def _pick_preset_name(params: Dict[str, Any]) -> Optional[str]:
+    """
+    Ambil preset_name dari beberapa kemungkinan key (agar kompatibel lintas modul).
+    """
+    for k in ("preset_name", "preset", "presetName", "_preset_name"):
+        v = params.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return None
 
 def wfo_evaluate_pair(
         db,
@@ -794,7 +820,7 @@ def wfo_evaluate_pair(
     """
     Evaluator “real”:
       1) Load harga (lookback dinamis)
-      2) Hitung fitur
+      2) Hitung fitur (IMPORTANT: default compute_subset=False agar fitur lengkap tersedia)
       3) Slice window
       4) Sinyal per-grup
       5) Evaluasi generic (tp_mode: atr/percent/bars) dgn biaya/slippage adaptif 'mode'.
@@ -818,10 +844,10 @@ def wfo_evaluate_pair(
         min_hold = 3
     fee_per_side = _BASE_FEE * float(fee_multiplier)
 
-    # 1) Load harga
     st = _to_dt(start_ts)
     et = _to_dt(end_ts)
     end_str = et.date().isoformat() if et is not None else None
+
     lookback = _dynamic_lookback(params or {})
     df = load_prices_df(db, symbol, interval, end_date=end_str, lookback_bars=lookback)
     if df is None or df.empty or len(df) < 60:
@@ -829,28 +855,54 @@ def wfo_evaluate_pair(
 
     # 2) Base config + preset + override
     icfg = default_indicator_config()
-    if _HAS_PRESET and _apply_preset is not None:
+
+    preset_name = _pick_preset_name(params or {})
+    if _HAS_PRESET and _apply_preset is not None and preset_name:
         try:
-            icfg = _apply_preset(symbol, interval, preset_name=None, db=db)
+            # FIX: sebelumnya preset_name selalu None → preset tidak terpakai
+            icfg = _apply_preset(symbol, interval, preset_name=preset_name, db=db)
         except Exception:
+            # jangan mematikan evaluasi bila preset gagal, tetap lanjut dengan default
             pass
+
     if params and _apply_param_overrides is not None:
         icfg = _apply_param_overrides(icfg, params)
 
-    # 3) Fitur + slice window
     cache_ctx = {"symbol": symbol, "interval": interval, "run_id": params.get("run_id") or params.get("_run_id")}
-    df_feat = compute_indicators(df, icfg, compute_subset=True, cache_ctx=cache_ctx)
+
+    # FIX: default compute_subset=False agar indikator yang dibutuhkan ada.
+    # (Anda bisa override lewat params {"compute_subset": true} bila sudah yakin subset aman)
+    compute_subset = bool((params or {}).get("compute_subset", False))
+    df_feat = compute_indicators(df, icfg, compute_subset=compute_subset, cache_ctx=cache_ctx)
+
     df_feat = _tzsafe_slice_frame(df_feat, st, et)
     if df_feat.empty or len(df_feat) < 30:
         return {"pf": 0.0, "win_rate": 0.0, "max_dd": 0.0, "avg_rr": 0.0, "ntrades": 0}
 
-    # 4) Array + sinyal
     tp_mode = str((params or {}).get("tp_mode", "atr")).lower()
+
     try:
         arr = _arr_from_df(df_feat, require_atr=(tp_mode == "atr"))
     except Exception:
         return {"pf": 0.0, "win_rate": 0.0, "max_dd": 0.0, "avg_rr": 0.0, "ntrades": 0}
+
+    # 4) Signal
     sig = _signals_from_group_choices(arr, params or {})
+    sig_sum = int(np.asarray(sig, dtype=bool).sum())
+
+    # Fallback: jika strict group-choice menghasilkan 0 sinyal, coba sinyal simple (bila fiturnya ada)
+    # Tujuan: menghindari "always-0" saat preset/compute_subset mismatch.
+    used_fallback = False
+    if sig_sum == 0:
+        try:
+            sig2 = _generate_signals_simple(arr, params or {})
+            sig2_sum = int(np.asarray(sig2, dtype=bool).sum())
+            if sig2_sum > 0:
+                sig = sig2
+                sig_sum = sig2_sum
+                used_fallback = True
+        except Exception:
+            pass
 
     # 5) Evaluasi — paksa min_hold sebagai lantai horizon
     trade_params = _merge_trade_params(params or {})
@@ -868,10 +920,9 @@ def wfo_evaluate_pair(
         fee_per_side=float(fee_per_side),
     )
 
-    # Debug opsional
-    try:
-        import os as _os
-        if _os.getenv("WFO_DEBUG", "0") == "1":
+    if os.getenv("WFO_DEBUG", "0") == "1":
+        try:
+            idx_tz = str(getattr(getattr(df_feat.index, "tz", None), "zone", getattr(df_feat.index, "tz", None)))
             med_close = float(np.nanmedian(arr["close"])) if "close" in arr else None
             med_atr = float(np.nanmedian(arr["atr"])) if "atr" in arr else None
             return {
@@ -881,21 +932,27 @@ def wfo_evaluate_pair(
                 "avg_rr": float(summary.get("avg_rr", 0.0)),
                 "ntrades": int(summary.get("ntrades", 0)),
                 "debug": {
-                    "rows": int(len(df_feat)),
-                    "sig_sum": int(np.asarray(sig, dtype=bool).sum()),
-                    "tp_mode": tp_mode,
+                    "symbol": symbol,
+                    "interval": interval,
                     "mode": m,
+                    "preset_name": preset_name,
+                    "compute_subset": compute_subset,
+                    "rows_feat": int(len(df_feat)),
+                    "sig_sum": int(sig_sum),
+                    "used_fallback": bool(used_fallback),
+                    "tp_mode": tp_mode,
                     "slippage": float(slippage),
                     "fee_per_side": float(fee_per_side),
                     "min_hold_enforced": int(min_hold),
-                    "idx_tz": str(getattr(getattr(df_feat.index, 'tz', None), 'zone', getattr(df_feat.index, 'tz', None))),
+                    "idx_tz": idx_tz,
                     "choices": {k: v for k, v in (params or {}).items() if str(k).endswith(".choice")},
                     "med_close": med_close,
                     "med_atr": med_atr,
+                    "have_cols": sorted(list(arr.keys())),
                 },
             }
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     return {
         "pf": float(summary.get("pf", 0.0)),

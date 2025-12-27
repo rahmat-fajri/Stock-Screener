@@ -9,7 +9,7 @@ import yfinance as yf
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from zoneinfo import ZoneInfo  # <<< added
+from zoneinfo import ZoneInfo
 
 from backend.db import models as m
 
@@ -30,10 +30,10 @@ INTRADAY_LOOKBACK_DAYS = {
 }
 
 # Timezone operasional aplikasi (WIB)
-WIB = ZoneInfo("Asia/Jakarta")  # <<< added
+WIB = ZoneInfo("Asia/Jakarta")
 
 # =========================================================
-# Helpers: symbol & tanggal
+# Helpers: symbol & tanggal (WIB-first)
 # =========================================================
 
 def resolve_yf_symbol(symbol: str, default_suffix: str = "JK") -> str:
@@ -44,72 +44,91 @@ def resolve_yf_symbol(symbol: str, default_suffix: str = "JK") -> str:
         return s
     return f"{s}.{default_suffix}"
 
-def _as_date(s: Optional[Union[str, datetime, date_cls]]) -> Optional[datetime]:
-    """
-    Parse berbagai input menjadi datetime UTC:
-      - 'YYYY-MM-DD'
-      - ISO dengan 'T' dan timezone ('...Z' atau '+HH:MM')
-      - datetime / date object
-    Untuk 'YYYY-MM-DD' → midnight UTC pada tanggal tsb.
-    """
-    if not s:
-        return None
-    # Sudah datetime/date?
-    if isinstance(s, datetime):
-        return s.astimezone(timezone.utc) if s.tzinfo else s.replace(tzinfo=timezone.utc)
-    if isinstance(s, date_cls):
-        return datetime(s.year, s.month, s.day, tzinfo=timezone.utc)
 
-    ss = str(s).strip()
-    # ISO string dengan 'T'
-    if "T" in ss:
-        try:
-            dt = datetime.fromisoformat(ss.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            else:
-                dt = dt.astimezone(timezone.utc)
-            return dt
-        except Exception:
-            pass
-    # Fallback: ambil 10 char pertama (YYYY-MM-DD)
+def _parse_iso_datetime(s: str) -> Optional[datetime]:
+    """Parse ISO datetime string (supports Z / +HH:MM)."""
     try:
-        ymd = ss[:10]
-        return datetime.strptime(ymd, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt
     except Exception:
         return None
 
-def _end_of_day_utc(d: datetime) -> datetime:
-    return d.replace(hour=23, minute=59, second=59, microsecond=0, tzinfo=timezone.utc)
+
+def _to_wib_date(x: Optional[Union[str, datetime, date_cls]]) -> Optional[date_cls]:
+    """
+    Konversi input → date (WIB):
+      - 'YYYY-MM-DD' → date tsb (WIB)
+      - ISO datetime string → convert ke WIB → ambil date
+      - datetime naive → dianggap WIB
+      - datetime aware → convert ke WIB
+      - date object → date tsb
+    """
+    if x is None:
+        return None
+
+    if isinstance(x, date_cls) and not isinstance(x, datetime):
+        return x
+
+    if isinstance(x, datetime):
+        dt = x
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=WIB)
+        else:
+            dt = dt.astimezone(WIB)
+        return dt.date()
+
+    ss = str(x).strip()
+    if not ss:
+        return None
+
+    # ISO with time
+    if "T" in ss:
+        dt = _parse_iso_datetime(ss)
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=WIB)
+        else:
+            dt = dt.astimezone(WIB)
+        return dt.date()
+
+    # 'YYYY-MM-DD'
+    try:
+        return date_cls.fromisoformat(ss[:10])
+    except Exception:
+        return None
+
 
 def _normalize_req_range(interval: str, start: Optional[str], end: Optional[str]) -> Tuple[Optional[date_cls], Optional[date_cls]]:
-    sdt = _as_date(start) if start else None
-    edt = _as_date(end) if end else None
-    if edt and sdt and edt < sdt:
-        sdt, edt = edt, sdt
-    sdate = sdt.date() if sdt else None
-    edate = edt.date() if edt else None
+    """
+    Normalisasi range request menjadi date WIB.
+    """
+    sdate = _to_wib_date(start) if start else None
+    edate = _to_wib_date(end) if end else None
+    if sdate and edate and edate < sdate:
+        sdate, edate = edate, sdate
     return sdate, edate
 
+
 def _intraday_window_ok(interval: str, start: Optional[str], end: Optional[str]) -> bool:
+    """
+    Validasi window intraday berdasarkan date WIB (lebih stabil untuk kasus 'YYYY-MM-DD').
+    """
     if interval not in INTRADAY_LOOKBACK_DAYS:
         return True  # daily bebas
 
-    now_utc = datetime.now(timezone.utc)
-    max_back = timedelta(days=INTRADAY_LOOKBACK_DAYS[interval])
-    window_start = now_utc - max_back
-    window_end = now_utc
+    max_days = int(INTRADAY_LOOKBACK_DAYS[interval])
+    today_wib = datetime.now(WIB).date()
+    window_start = today_wib - timedelta(days=max_days)
 
-    req_start = _as_date(start) or window_start
-    req_end = _as_date(end) or window_end
-    if req_end > window_end:
-        req_end = window_end
+    req_start = _to_wib_date(start) or window_start
+    req_end = _to_wib_date(end) or today_wib
+    if req_end > today_wib:
+        req_end = today_wib
 
-    return (req_start <= window_end) and (req_end >= window_start)
+    return (req_start <= today_wib) and (req_end >= window_start)
 
-# =========================================================
-# PUBLIC: helper sederhana untuk logging price_gaps (dipakai bulk)
-# =========================================================
+
 def log_price_gap(db: Session, symbol: str, interval: str,
                   start_date: date_cls | None, end_date: date_cls | None) -> None:
     """
@@ -122,10 +141,11 @@ def log_price_gap(db: Session, symbol: str, interval: str,
         _insert_price_gap(db, symbol, interval, start_date, end_date)
     except Exception:
         db.rollback()
-        # best effort; jangan lempar error ke caller bulk
+        # best effort
+
 
 # =========================================================
-# Normalisasi DataFrame dari yfinance
+# Normalisasi DataFrame dari yfinance → WIB-aware
 # =========================================================
 
 def _normalize_yf_df(df_raw: pd.DataFrame) -> pd.DataFrame:
@@ -133,7 +153,9 @@ def _normalize_yf_df(df_raw: pd.DataFrame) -> pd.DataFrame:
     Normalisasi agresif:
       - Flatten MultiIndex
       - Pastikan kolom open/high/low/close/volume ada
-      - Index Datetime → UTC naive
+      - Index Datetime:
+          * tz-aware → convert ke WIB
+          * tz-naive → dianggap waktu/tanggal exchange → localize ke WIB
       - Drop duplicate index
       - Volume → numeric, NaN->0
       - Return df selalu dengan index name 'ts'
@@ -171,9 +193,12 @@ def _normalize_yf_df(df_raw: pd.DataFrame) -> pd.DataFrame:
         df.index = pd.to_datetime(df.index, errors="coerce")
     df = df[~df.index.isna()]
 
-    # ke UTC-naive (yfinance intraday biasanya tz-aware; jadikan UTC-naive konsisten utk downstream)
-    if df.index.tz is not None:
-        df.index = df.index.tz_convert("UTC").tz_localize(None)
+    # WIB-aware index (penting agar tidak bergeser 7 jam karena asumsi naive=UTC)
+    if df.index.tz is None:
+        # yfinance daily sering tz-naive: anggap itu exchange date/time
+        df.index = df.index.tz_localize(WIB)
+    else:
+        df.index = df.index.tz_convert(WIB)
 
     df = df[~df.index.duplicated(keep="last")].sort_index()
 
@@ -184,6 +209,7 @@ def _normalize_yf_df(df_raw: pd.DataFrame) -> pd.DataFrame:
     out = df[["open", "high", "low", "close", "volume"]].copy()
     out.index.name = "ts"
     return out
+
 
 # =========================================================
 # yfinance download (+ retry)
@@ -201,13 +227,14 @@ def _build_dl_kwargs(yf_sym: str, interval: str, start: Optional[str], end: Opti
     if start:
         kwargs["start"] = start
     if end:
-        # YF: end eksklusif → +1 hari agar inklusif
-        end_dt = _as_date(end)
-        if end_dt:
-            kwargs["end"] = (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+        # YF: end eksklusif → +1 hari agar inklusif (pakai date WIB)
+        ed = _to_wib_date(end)
+        if ed:
+            kwargs["end"] = (ed + timedelta(days=1)).strftime("%Y-%m-%d")
         else:
             kwargs["end"] = end
     return kwargs
+
 
 def _with_retry(fn: Callable[[], Any], tries: int = 3):
     last_exc = None
@@ -220,14 +247,20 @@ def _with_retry(fn: Callable[[], Any], tries: int = 3):
         raise last_exc
     return None
 
+
 def _maybe_intraday_note(interval: str) -> Optional[str]:
     return "intraday_clamped" if interval in ("5m", "10m", "15m", "1h", "4h") else None
+
 
 # =========================================================
 # Clamp agar tidak melewati batas YF (buffer 2 hari saat end diisi)
 # =========================================================
 
 def _clamp_to_window(interval: str, start: Optional[str], end: Optional[str]) -> tuple[Optional[str], Optional[str], bool, bool]:
+    """
+    Clamp dengan basis date WIB agar konsisten dengan input 'YYYY-MM-DD'.
+    Return: (start_ymd, end_ymd, in_range, clamped)
+    """
     if interval == "1d":
         return start, end, True, False
 
@@ -236,22 +269,23 @@ def _clamp_to_window(interval: str, start: Optional[str], end: Optional[str]) ->
     if not max_days:
         return start, end, True, False
 
-    now_utc = datetime.now(timezone.utc)
-    sdt = _as_date(start) if start else None
-    edt = _as_date(end) if end else None
-    if edt and sdt and edt < sdt:
-        sdt, edt = edt, sdt
+    today_wib = datetime.now(WIB).date()
 
-    eff_end = min(edt or now_utc, now_utc)
+    sdate = _to_wib_date(start) if start else None
+    edate = _to_wib_date(end) if end else None
+    if edate and sdate and edate < sdate:
+        sdate, edate = edate, sdate
+
+    eff_end = min(edate or today_wib, today_wib)
 
     clamped = False
-    if end and edt:
-        effective_max = max(1, max_days - 2)  # buffer 2 hari
+    if end and edate:
+        effective_max = max(1, int(max_days) - 2)  # buffer 2 hari
         lower_bound = eff_end - timedelta(days=effective_max)
     else:
-        lower_bound = now_utc - timedelta(days=max_days)
+        lower_bound = today_wib - timedelta(days=int(max_days))
 
-    eff_start = sdt or lower_bound
+    eff_start = sdate or lower_bound
     if eff_start < lower_bound:
         eff_start = lower_bound
         clamped = True
@@ -259,6 +293,7 @@ def _clamp_to_window(interval: str, start: Optional[str], end: Optional[str]) ->
         return start, end, False, clamped
 
     return eff_start.strftime("%Y-%m-%d"), eff_end.strftime("%Y-%m-%d"), True, clamped
+
 
 # =========================================================
 # PUBLIC: DataFrame fetcher (tanpa DB)
@@ -271,32 +306,31 @@ def fetch_prices_df(
         end: Union[str, datetime, None],
 ) -> pd.DataFrame:
     """
-    Unduh OHLCV via yfinance → kembalikan DataFrame ter-normalisasi (UTC-naive index).
+    Unduh OHLCV via yfinance → kembalikan DataFrame ter-normalisasi (index WIB tz-aware).
     Tidak menulis ke DB.
     - interval harus native YF: {"1d","1h","15m","5m"} (10m/4h diturunkan via resample di layer lain).
-    - start/end boleh str "YYYY-MM-DD" atau datetime (aware/naive). Disarankan UTC-aware.
+    - start/end boleh str "YYYY-MM-DD" atau datetime (aware/naive). Naive dianggap WIB.
     """
     yf_sym = resolve_yf_symbol(symbol, "JK")
 
-    # Normalisasi start/end ke string "YYYY-MM-DD" untuk konsistensi YF
     def to_ymd(x: Union[str, datetime, None]) -> Optional[str]:
         if x is None:
             return None
         if isinstance(x, str):
             return x
         # datetime
-        if x.tzinfo is None:
-            x = x.replace(tzinfo=timezone.utc)
+        dt = x
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=WIB)
         else:
-            x = x.astimezone(timezone.utc)
-        return x.strftime("%Y-%m-%d")
+            dt = dt.astimezone(WIB)
+        return dt.strftime("%Y-%m-%d")
 
     start_s = to_ymd(start)
     end_s = to_ymd(end)
 
     # Guard interval
     if interval not in NATIVE_INTERVALS:
-        # Untuk 10m/4h, layer pemanggil akan resample
         return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
 
     # Guard intraday window
@@ -312,6 +346,7 @@ def fetch_prices_df(
     df_raw = _with_retry(lambda: yf.download(**dl_kwargs), tries=3)
     return _normalize_yf_df(df_raw)
 
+
 # =========================================================
 # DB UPSERT: dipakai endpoint per-symbol
 # =========================================================
@@ -320,6 +355,8 @@ def _existing_ts_set(db: Session, symbol: str, interval: str, ts_list: List[pd.T
     if not ts_list:
         return set()
     ts_min, ts_max = min(ts_list), max(ts_list)
+
+    # ts_min/ts_max sudah WIB-aware; psycopg2 akan handle timestamptz dengan benar
     q = select(m.StockPrice.ts).where(
         m.StockPrice.symbol == symbol,
         m.StockPrice.interval == interval,
@@ -328,11 +365,12 @@ def _existing_ts_set(db: Session, symbol: str, interval: str, ts_list: List[pd.T
         )
     return {r[0] for r in db.execute(q).all()}
 
-def _df_index_to_wib(df: pd.DataFrame) -> pd.DataFrame:
+
+def _ensure_index_wib(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Konversi index DataFrame:
-      - Jika index naive → anggap UTC, lalu convert ke WIB (aware)
-      - Jika index tz-aware → convert ke WIB (aware)
+    Pastikan index DataFrame tz-aware WIB:
+      - tz-aware → convert ke WIB
+      - tz-naive → localize ke WIB (anggap exchange time)
     """
     if df is None or df.empty:
         return df
@@ -340,20 +378,22 @@ def _df_index_to_wib(df: pd.DataFrame) -> pd.DataFrame:
     if not isinstance(out.index, pd.DatetimeIndex):
         out.index = pd.to_datetime(out.index, errors="coerce")
         out = out[~out.index.isna()]
-    # index ke WIB-aware
+
     if out.index.tz is None:
-        out.index = out.index.tz_localize("UTC").tz_convert(WIB)
+        out.index = out.index.tz_localize(WIB)
     else:
         out.index = out.index.tz_convert(WIB)
+
     out.index.name = "ts"
     return out
+
 
 def _upsert_prices(db: Session, symbol: str, interval: str, df: pd.DataFrame) -> Dict[str, int]:
     if df is None or df.empty:
         return {"inserted": 0, "skipped": 0, "bars_insertable": 0}
 
     # Pastikan index WIB-aware sebelum cek duplikasi & insert
-    df_wib = _df_index_to_wib(df)  # <<< changed: gunakan WIB-aware index
+    df_wib = _ensure_index_wib(df)
     df2 = df_wib.dropna(subset=["open", "high", "low", "close"], how="all")
     if df2.empty:
         return {"inserted": 0, "skipped": int(len(df_wib.index)), "bars_insertable": 0}
@@ -362,19 +402,19 @@ def _upsert_prices(db: Session, symbol: str, interval: str, df: pd.DataFrame) ->
 
     rows, skipped = [], 0
     for ts, row in df2.iterrows():
-        ts_py = ts.to_pydatetime()  # tz-aware (WIB)
+        ts_py = ts.to_pydatetime()  # tz-aware WIB
         if ts_py in exist:
             skipped += 1
             continue
         rows.append({
             "symbol": symbol,
-            "ts": ts_py,  # disimpan sebagai timestamptz dengan zona WIB
+            "ts": ts_py,  # timestamptz (instant disimpan benar; display ikut session TZ)
             "interval": interval,
             "open": None if pd.isna(row.get("open")) else float(row.get("open")),
             "high": None if pd.isna(row.get("high")) else float(row.get("high")),
             "low":  None if pd.isna(row.get("low"))  else float(row.get("low")),
-            "close":None if pd.isna(row.get("close")) else float(row.get("close")),
-            "volume":None if pd.isna(row.get("volume")) else float(row.get("volume")),
+            "close": None if pd.isna(row.get("close")) else float(row.get("close")),
+            "volume": None if pd.isna(row.get("volume")) else float(row.get("volume")),
         })
 
     if not rows:
@@ -384,6 +424,7 @@ def _upsert_prices(db: Session, symbol: str, interval: str, df: pd.DataFrame) ->
     db.execute(ins.on_conflict_do_nothing(index_elements=["symbol", "ts", "interval"]))
     db.commit()
     return {"inserted": len(rows), "skipped": skipped, "bars_insertable": len(rows) + skipped}
+
 
 def _gap_single_covers(db: Session, symbol: str, interval: str, sdate: date_cls, edate: date_cls) -> bool:
     if sdate is None or edate is None:
@@ -401,6 +442,7 @@ def _gap_single_covers(db: Session, symbol: str, interval: str, sdate: date_cls,
     row = db.execute(stmt).first()
     return bool(row)
 
+
 def _insert_price_gap(db: Session, symbol: str, interval: str, sdate: date_cls, edate: date_cls) -> None:
     if sdate is None or edate is None:
         return
@@ -417,6 +459,7 @@ def _insert_price_gap(db: Session, symbol: str, interval: str, sdate: date_cls, 
     db.execute(ins)
     db.commit()
 
+
 def fetch_prices_if_needed(
         db: Session,
         symbol: str,
@@ -428,6 +471,7 @@ def fetch_prices_if_needed(
     Fetch OHLCV dari yfinance untuk interval native lalu UPSERT ke DB.
     Idempotent (ON CONFLICT DO NOTHING).
     Menggunakan price_gaps untuk meminimalkan fetch kosong.
+    Semua timestamp diperlakukan sebagai WIB (index WIB-aware, insert tz-aware WIB).
     """
     yf_sym = resolve_yf_symbol(symbol, "JK")
 

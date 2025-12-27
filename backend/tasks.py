@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from collections import defaultdict
 from decimal import Decimal
 
-from celery import Celery, current_task
+from celery import Celery, current_task, group, chord
 from celery.exceptions import SoftTimeLimitExceeded
 
 # DB & Models
@@ -640,7 +640,7 @@ def _safe_params(obj: Dict[str, Any], max_keys: int = 200) -> Dict[str, Any]:
 
 
 # =====================================================================================
-# Core implementation: WFO runner (bisa dipanggil dari Celery atau langsung)
+# Core implementation: WFO runner (selalu SEQUENTIAL di dalam task / sync helper)
 # =====================================================================================
 
 def _start_wfo_impl(
@@ -650,13 +650,16 @@ def _start_wfo_impl(
         task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Implementasi utama orkestrator WFO multi-pair (V2).
+    Implementasi utama orkestrator WFO multi-pair (V2) SECARA SEQUENTIAL.
 
-    - Dipakai oleh:
-      * Celery task: task_start_wfo()
-      * Sync helper: run_wfo_v2() untuk test_incremental_flow / CLI.
+    Dipakai oleh:
+      * Sync helper: run_wfo_v2()
+      * (tidak lagi dipakai oleh task_start_wfo paralel chord)
+
+    Penting:
+    - Di sini TIDAK ADA pemanggilan Celery group().get() sama sekali.
+    - Semua pair dijalankan SEQUENTIAL di dalam 1 task/flow sync.
     """
-    # ========== Inisialisasi updated_state: SELALU ADA ==========
     tid = task_id or str(uuid.uuid4())
 
     updated_state: Dict[str, Any] = {
@@ -705,7 +708,7 @@ def _start_wfo_impl(
         except Exception:
             pass
 
-    # simpan task id untuk revoke (meski dipanggil sync, tidak masalah)
+    # simpan task id untuk revoke (untuk flow sync opsional)
     _set_task_id(run_id, updated_state["task_id"])
 
     db = _db()
@@ -725,7 +728,11 @@ def _start_wfo_impl(
                 else:
                     selected_by_group = None
 
-            selected = selected_by_group if selected_by_group is not None else body_v2.get("indicators")
+            selected = (
+                selected_by_group
+                if selected_by_group is not None
+                else body_v2.get("indicators")
+            )
             space_meta = build_space_from_indicators(selected)  # delegasi ke SoT
             body_v2["space_meta"] = space_meta
             if selected_by_group is not None:
@@ -754,7 +761,9 @@ def _start_wfo_impl(
         ensure_prefetch: bool = bool(runtime_body.get("ensure_fetch_before_wfo", True))
         log_every_pct: int = _to_int(runtime_body.get("log_every_pct"), 5)
         compute_subset: bool = bool(runtime_body.get("compute_subset", True))
-        runtime_lookback_bars: Optional[int] = _to_opt_int(runtime_body.get("lookback_bars"))
+        runtime_lookback_bars: Optional[int] = _to_opt_int(
+            runtime_body.get("lookback_bars")
+        )
         if runtime_lookback_bars is None:
             runtime_lookback_bars = int(profile["lookback_bars"])
 
@@ -766,7 +775,9 @@ def _start_wfo_impl(
         timeout_sec_opt = _to_opt_int(search_body.get("timeout_sec"))
 
         # injeksi sizing default ke space_meta (bisa locked / small window)
-        space_meta = _inject_mode_defaults_into_space_meta(space_meta, mode, allow_tune_sizing)
+        space_meta = _inject_mode_defaults_into_space_meta(
+            space_meta, mode, allow_tune_sizing
+        )
 
         runtime_cfg = RuntimeConfig(
             compute_subset=compute_subset,
@@ -810,7 +821,9 @@ def _start_wfo_impl(
         incr_body = dict(body_v2.get("incremental") or {})
         incr_enabled = bool(incr_body.get("enabled", True))
         allow_backfill_days = _to_int(incr_body.get("allow_backfill_days"), 90)
-        hard_rebuild_catalog = bool(incr_body.get("hard_rebuild_if_catalog_major_changed", True))
+        hard_rebuild_catalog = bool(
+            incr_body.get("hard_rebuild_if_catalog_major_changed", True)
+        )
 
         meta = dict(body_v2.get("meta") or {})
         catalog_version = meta.get("catalog_version")
@@ -889,7 +902,10 @@ def _start_wfo_impl(
                 _pub(run_id, payload)
 
             def _on_fold(ev: Dict[str, Any]) -> None:
-                payload = {"type": "fold_progress", "pair": {"symbol": sym, "interval": iv}}
+                payload = {
+                    "type": "fold_progress",
+                    "pair": {"symbol": sym, "interval": iv},
+                }
                 payload.update(ev)
                 _pub(run_id, payload)
 
@@ -901,12 +917,18 @@ def _start_wfo_impl(
                 if not ensure_prefetch:
                     return
                 try:
-                    from backend.screener.engine import load_prices_df as _load_prices_df  # type: ignore
+                    from backend.screener.engine import (
+                        load_prices_df as _load_prices_df,
+                    )  # type: ignore
 
-                    lookback_bars = _estimate_prefetch_bars(iv, cv, runtime_lookback_bars)
+                    lookback_bars = _estimate_prefetch_bars(
+                        iv, cv, runtime_lookback_bars
+                    )
                     s = _db()
                     try:
-                        _load_prices_df(s, sym, iv, end_date=end, lookback_bars=lookback_bars)  # warm-up
+                        _load_prices_df(
+                            s, sym, iv, end_date=end, lookback_bars=lookback_bars
+                        )  # warm-up
                     finally:
                         try:
                             s.close()
@@ -927,13 +949,19 @@ def _start_wfo_impl(
             if not ensure_prefetch:
                 return True, None
             try:
-                from backend.screener.engine import load_prices_df as _load_prices_df  # type: ignore
+                from backend.screener.engine import (
+                    load_prices_df as _load_prices_df,
+                )  # type: ignore
 
                 lookback_bars = _estimate_prefetch_bars(iv, cv, runtime_lookback_bars)
-                df = _load_prices_df(db, sym, iv, end_date=end, lookback_bars=lookback_bars)
+                df = _load_prices_df(
+                    db, sym, iv, end_date=end, lookback_bars=lookback_bars
+                )
 
                 need_bars = max(80, int(0.5 * lookback_bars))  # selaras engine
-                have_bars = 0 if (df is None or getattr(df, "empty", True)) else len(df)
+                have_bars = (
+                    0 if (df is None or getattr(df, "empty", True)) else len(df)
+                )
 
                 if df is None or getattr(df, "empty", True) or have_bars < need_bars:
                     _pub(
@@ -958,7 +986,9 @@ def _start_wfo_impl(
                         },
                     )
                     _update_progress(db, run_id, pair_done_inc=1)
-                    updated_state["pairs"]["done"] = int(updated_state["pairs"]["done"]) + 1
+                    updated_state["pairs"]["done"] = int(
+                        updated_state["pairs"]["done"]
+                    ) + 1
                     return False, None
 
                 # Delta-only skip: bandingkan last_end
@@ -968,7 +998,11 @@ def _start_wfo_impl(
                     prev_end = st.get("last_end")
                     prev_space = st.get("space_hash")
                     prev_catalog = st.get("catalog_version")
-                    if prev_end == last_end and prev_space == space_hash and prev_catalog == catalog_version:
+                    if (
+                            prev_end == last_end
+                            and prev_space == space_hash
+                            and prev_catalog == catalog_version
+                    ):
                         _pub(
                             run_id,
                             {
@@ -981,7 +1015,9 @@ def _start_wfo_impl(
                             },
                         )
                         _update_progress(db, run_id, pair_done_inc=1)
-                        updated_state["pairs"]["done"] = int(updated_state["pairs"]["done"]) + 1
+                        updated_state["pairs"]["done"] = int(
+                            updated_state["pairs"]["done"]
+                        ) + 1
                         return False, last_end
 
                 # Publish OK agar terlihat guard lolos
@@ -1009,10 +1045,12 @@ def _start_wfo_impl(
                     },
                 )
                 _update_progress(db, run_id, pair_done_inc=1)
-                updated_state["pairs"]["done"] = int(updated_state["pairs"]["done"]) + 1
+                updated_state["pairs"]["done"] = int(
+                    updated_state["pairs"]["done"]
+                ) + 1
                 return False, None
 
-        # ===== MAIN LOOP: per pair =====
+        # ===== MAIN LOOP: per pair (selalu SEQUENTIAL) =====
         for sym in symbols:
             for iv in intervals:
                 pair_idx += 1
@@ -1101,9 +1139,9 @@ def _start_wfo_impl(
                         pair_done_inc=1,
                         best={"symbol": sym, "interval": iv, **best},
                     )
-                    updated_state["pairs"]["done"] = (
-                            int(updated_state["pairs"]["done"]) + 1
-                    )
+                    updated_state["pairs"]["done"] = int(
+                        updated_state["pairs"]["done"]
+                    ) + 1
 
                     # simpan sample best yang aman ke updated_state untuk UI kecil
                     best_safe = dict(best)
@@ -1139,7 +1177,11 @@ def _start_wfo_impl(
                         ),
                     )
 
-                    priors = _load_choice_priors(db, sym, iv) if bootstrap_from_history else {}
+                    priors = (
+                        _load_choice_priors(db, sym, iv)
+                        if bootstrap_from_history
+                        else {}
+                    )
 
                     sse_cfg = {
                         "stage": "A",
@@ -1415,8 +1457,8 @@ def _start_wfo_impl(
                     _finish_pair_and_record(final_best)
 
                 elif strategy in ("fast", "deep"):
-                    trials = n_trials_default if strategy == "fast" else max(
-                        n_trials_default, 400
+                    trials = (
+                        n_trials_default if strategy == "fast" else max(n_trials_default, 400)
                     )
                     search_ss: Dict[str, Any] = {
                         "n_trials": trials,
@@ -1567,7 +1609,9 @@ def _start_wfo_impl(
         saved = 0
 
         try:
-            from backend.db.presets_dao import bulk_upsert_indicator_presets_from_opt_top  # type: ignore
+            from backend.db.presets_dao import (
+                bulk_upsert_indicator_presets_from_opt_top,
+            )  # type: ignore
 
             if best_rows_for_publish:
                 with SessionLocal() as sdb:
@@ -1695,6 +1739,1003 @@ def _start_wfo_impl(
 
 
 # =====================================================================================
+# Celery Task per Pair: task_run_wfo_pair
+# (dipakai chord untuk parallel per symbol/interval)
+# =====================================================================================
+
+@celery_app.task(name="task_run_wfo_pair")
+def task_run_wfo_pair(
+        run_id: str,
+        body_v2: Dict[str, Any],
+        symbol: str,
+        interval: str,
+        pair_idx: int,
+        pair_total: int,
+) -> Dict[str, Any]:
+    """
+    Task WFO untuk 1 pair (symbol + interval).
+    Dipakai di dalam chord(task_run_wfo_pair, task_finalize_wfo).
+    """
+    db = _db()
+    sym = symbol
+    iv = interval
+
+    try:
+        # ==== Build config subset mirip _start_wfo_impl ====
+        space_meta: Dict[str, Any] = dict(body_v2.get("space_meta") or {})
+        selected_by_group: Optional[Dict[str, List[str]]] = None
+
+        if not space_meta:
+            inds_bg = body_v2.get("indicators_by_group")
+            if isinstance(inds_bg, dict):
+                selected_by_group = {k: list(v or []) for k, v in inds_bg.items()}
+            else:
+                inds_any = body_v2.get("indicators")
+                if isinstance(inds_any, dict):
+                    selected_by_group = {k: list(v or []) for k, v in inds_any.items()}
+                else:
+                    selected_by_group = None
+
+            selected = (
+                selected_by_group
+                if selected_by_group is not None
+                else body_v2.get("indicators")
+            )
+            space_meta = build_space_from_indicators(selected)
+            body_v2["space_meta"] = space_meta
+            if selected_by_group is not None:
+                body_v2["selected_by_group"] = selected_by_group
+
+        end: Optional[str] = body_v2.get("end")
+        mode: str = str(body_v2.get("mode") or MODE_DEFAULT).lower()
+        profile = _mode_profile(mode)
+
+        runtime_body = dict(body_v2.get("runtime") or {})
+        ensure_prefetch: bool = bool(runtime_body.get("ensure_fetch_before_wfo", True))
+        log_every_pct: int = _to_int(runtime_body.get("log_every_pct"), 5)
+        compute_subset: bool = bool(runtime_body.get("compute_subset", True))
+        runtime_lookback_bars: Optional[int] = _to_opt_int(
+            runtime_body.get("lookback_bars")
+        )
+        if runtime_lookback_bars is None:
+            runtime_lookback_bars = int(profile["lookback_bars"])
+
+        search_body = dict(body_v2.get("search") or {})
+        allow_tune_sizing: bool = bool(search_body.get("tune_sizing", False))
+        timeout_sec_opt = _to_opt_int(search_body.get("timeout_sec"))
+
+        space_meta = _inject_mode_defaults_into_space_meta(
+            space_meta, mode, allow_tune_sizing
+        )
+
+        runtime_cfg = RuntimeConfig(
+            compute_subset=compute_subset,
+            ensure_fetch_before_wfo=ensure_prefetch,
+            log_every_pct=log_every_pct,
+        )
+
+        cv_body = dict(body_v2.get("cv") or {})
+        cv = CVConfig(
+            scheme=str(cv_body.get("scheme") or "rolling"),
+            folds=_to_int(cv_body.get("folds"), 4),
+            step_days=_to_int(cv_body.get("step_days"), 20),
+            window_days=_to_opt_int(cv_body.get("window_days")),
+        )
+
+        obj_body = dict(body_v2.get("objective") or {})
+        dd_raw = obj_body.get("dd_penalty", None)
+        oc = ObjectiveConfig(
+            weights=(
+                dict(obj_body["weights"])
+                if "weights" in obj_body and obj_body.get("weights") is not None
+                else None
+            ),
+            dd_penalty=(_to_float(dd_raw, 0.0) if dd_raw is not None else None),
+            pf_bonus=_to_float(obj_body.get("pf_bonus"), 0.05),
+        )
+
+        search = dict(body_v2.get("search") or {})
+        strategy = str(search.get("strategy", "") or "").lower()
+        n_trials_default = _to_int(search.get("n_trials"), 120)
+        seed_default = _to_int(search.get("seed"), 42)
+        stage_a_trials = _to_int(search.get("stage_a_trials"), 60)
+        stage_b_trials = _to_int(
+            search.get("stage_b_trials"), max(100, n_trials_default)
+        )
+        top_k_combos = _to_int(search.get("top_k_combos"), 3)
+        eps_choice = _to_float(search.get("eps_choice"), 0.0)
+        bootstrap_from_history = bool(search.get("bootstrap_from_history", False))
+
+        incr_body = dict(body_v2.get("incremental") or {})
+        incr_enabled = bool(incr_body.get("enabled", True))
+        allow_backfill_days = _to_int(incr_body.get("allow_backfill_days"), 90)
+        hard_rebuild_catalog = bool(
+            incr_body.get("hard_rebuild_if_catalog_major_changed", True)
+        )
+
+        meta = dict(body_v2.get("meta") or {})
+        catalog_version = meta.get("catalog_version")
+        space_hash = meta.get("space_hash")
+        indicators_hash = meta.get("indicators_hash")
+
+        try:
+            incr_cfg = IncrementalConfig(
+                enabled=incr_enabled,
+                allow_backfill_days=allow_backfill_days,
+                catalog_version=catalog_version,
+                space_hash=space_hash,
+                indicators_hash=indicators_hash,
+                hard_rebuild_if_catalog_major_changed=hard_rebuild_catalog,
+            )
+        except Exception:
+            incr_cfg = IncrementalConfig(
+                enabled=incr_enabled, allow_backfill_days=allow_backfill_days
+            )  # type: ignore
+
+        # SSE: pair_start
+        _pub(
+            run_id,
+            {
+                "type": "pair_start",
+                "pair": {"symbol": sym, "interval": iv},
+                "idx": pair_idx,
+                "total": pair_total,
+                "mode": mode,
+            },
+        )
+
+        # Prefetch sinkron
+        def _prefetch_or_skip(sym: str, iv: str) -> Tuple[bool, Optional[str]]:
+            if not ensure_prefetch:
+                return True, None
+            try:
+                from backend.screener.engine import (
+                    load_prices_df as _load_prices_df,
+                )  # type: ignore
+
+                lookback_bars = _estimate_prefetch_bars(iv, cv, runtime_lookback_bars)
+                df = _load_prices_df(
+                    db, sym, iv, end_date=end, lookback_bars=lookback_bars
+                )
+
+                need_bars = max(80, int(0.5 * lookback_bars))
+                have_bars = (
+                    0 if (df is None or getattr(df, "empty", True)) else len(df)
+                )
+
+                if df is None or getattr(df, "empty", True) or have_bars < need_bars:
+                    _pub(
+                        run_id,
+                        {
+                            "type": "pair_skipped",
+                            "pair": {"symbol": sym, "interval": iv},
+                            "reason": "prefetch_failed_or_not_enough_data",
+                            "have_bars": have_bars,
+                            "need_bars": need_bars,
+                            "lookback_bars": lookback_bars,
+                            "window_start": (
+                                None
+                                if (df is None or getattr(df, "empty", True))
+                                else df.index[0].isoformat()
+                            ),
+                            "window_end": (
+                                None
+                                if (df is None or getattr(df, "empty", True))
+                                else df.index[-1].isoformat()
+                            ),
+                        },
+                    )
+                    return False, None
+
+                last_end = df.index[-1].isoformat()
+                if incr_enabled:
+                    st = _load_pair_state(sym, iv)
+                    prev_end = st.get("last_end")
+                    prev_space = st.get("space_hash")
+                    prev_catalog = st.get("catalog_version")
+                    if (
+                            prev_end == last_end
+                            and prev_space == space_hash
+                            and prev_catalog == catalog_version
+                    ):
+                        _pub(
+                            run_id,
+                            {
+                                "type": "pair_skipped_no_new_bars",
+                                "pair": {"symbol": sym, "interval": iv},
+                                "last_end": last_end,
+                                "reason": "no_new_bars_and_same_space",
+                                "space_hash": space_hash,
+                                "catalog_version": catalog_version,
+                            },
+                        )
+                        return False, last_end
+
+                _pub(
+                    run_id,
+                    {
+                        "type": "pair_prefetch_ok",
+                        "pair": {"symbol": sym, "interval": iv},
+                        "have_bars": have_bars,
+                        "need_bars": need_bars,
+                        "lookback_bars": lookback_bars,
+                        "window_start": df.index[0].isoformat(),
+                        "window_end": last_end,
+                        "delta_mode": incr_enabled,
+                    },
+                )
+                return True, last_end
+            except Exception as e:
+                _pub(
+                    run_id,
+                    {
+                        "type": "pair_skipped",
+                        "pair": {"symbol": sym, "interval": iv},
+                        "reason": f"prefetch_exception: {e}",
+                    },
+                )
+                return False, None
+
+        ok, last_end = _prefetch_or_skip(sym, iv)
+        if not ok:
+            if last_end is not None and incr_enabled:
+                _save_pair_state(
+                    sym,
+                    iv,
+                    {
+                        "last_end": last_end,
+                        "space_hash": space_hash,
+                        "catalog_version": catalog_version,
+                        "run_id": run_id,
+                    },
+                )
+            # >>> penting: meski skip, tetap naikkan progress supaya konsisten <<<
+            try:
+                _update_progress(db, run_id, pair_done_inc=1, best=None)
+            except Exception:
+                pass
+            return {
+                "symbol": sym,
+                "interval": iv,
+                "best": None,
+                "skipped": True,
+                "last_end": last_end,
+            }
+
+        # SSE callbacks
+        def _mk_callbacks(sym: str, iv: str):
+            def _on_trial(ev: Dict[str, Any]) -> None:
+                payload = {"type": "trial_update", "pair": {"symbol": sym, "interval": iv}}
+                if timeout_sec_opt is not None:
+                    payload["timeout_sec"] = timeout_sec_opt
+                payload.update(ev)
+                _pub(run_id, payload)
+
+            def _on_best(ev: Dict[str, Any]) -> None:
+                bp = ev.get("best") or {}
+                payload = {
+                    "type": "best_update",
+                    "pair": {"symbol": sym, "interval": iv},
+                    "best": bp,
+                }
+                _pub(run_id, payload)
+
+            def _on_fold(ev: Dict[str, Any]) -> None:
+                payload = {
+                    "type": "fold_progress",
+                    "pair": {"symbol": sym, "interval": iv},
+                }
+                payload.update(ev)
+                _pub(run_id, payload)
+
+            return _on_trial, _on_best, _on_fold
+
+        on_trial, on_best, on_fold = _mk_callbacks(sym, iv)
+
+        def _prefetch_cb() -> None:
+            if not ensure_prefetch:
+                return
+            try:
+                from backend.screener.engine import (
+                    load_prices_df as _load_prices_df,
+                )  # type: ignore
+
+                lookback_bars = _estimate_prefetch_bars(iv, cv, runtime_lookback_bars)
+                s = _db()
+                try:
+                    _load_prices_df(
+                        s, sym, iv, end_date=end, lookback_bars=lookback_bars
+                    )
+                finally:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        def _attach_common_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+            if timeout_sec_opt is not None:
+                kwargs["timeout_sec"] = timeout_sec_opt
+            try:
+                kwargs["incremental"] = incr_cfg  # type: ignore
+            except Exception:
+                pass
+            return kwargs
+
+        best: Dict[str, Any] = {}
+
+        # STRATEGY DISPATCH mirip _start_wfo_impl (dipersingkat)
+        if strategy == "hybrid":
+            space_A = _space_only_choices(space_meta)
+            cv_A = CVConfig(
+                scheme=cv.scheme,
+                folds=max(1, min(2, int(cv.folds))),
+                step_days=max(
+                    5, int(max(1, int(cv.step_days)) * 0.5)
+                ),
+            )
+            priors = (
+                _load_choice_priors(db, sym, iv) if bootstrap_from_history else {}
+            )
+
+            _pub(
+                run_id,
+                {
+                    "type": "stage_begin",
+                    "stage": "A",
+                    "pair": {"symbol": sym, "interval": iv},
+                    "cfg": {
+                        "stage": "A",
+                        "strategy": "hybrid",
+                        "stage_trials": stage_a_trials,
+                        "cv_folds": int(cv_A.folds),
+                        "step_days": int(cv_A.step_days),
+                        "priors": {
+                            g: list(p.items()) for g, p in priors.items()
+                        }
+                        if priors
+                        else {},
+                        "mode": mode,
+                    },
+                },
+            )
+
+            loops = max(top_k_combos * 2, 4)
+            combo_scores: List[Tuple[float, Dict[str, str], Dict[str, Any]]] = []
+
+            for lp in range(loops):
+                if is_cancelled(run_id):
+                    break
+
+                search_A: Dict[str, Any] = {
+                    "n_trials": stage_a_trials,
+                    "seed": seed_default + lp,
+                }
+                if eps_choice > 0:
+                    search_A["eps_choice"] = eps_choice
+                if priors:
+                    search_A["priors"] = priors
+                if timeout_sec_opt is not None:
+                    search_A["timeout_sec"] = timeout_sec_opt
+
+                kwargs = dict(
+                    session_factory=_db,
+                    run_id=f"{run_id}:A",
+                    symbol=sym,
+                    interval=iv,
+                    cv=cv_A,
+                    end=end,
+                    space_meta=space_A,
+                    objective_cfg=oc,
+                    search=search_A,
+                    storage_dir=".cache/optuna",
+                    on_trial_update=on_trial,
+                    on_best_update=on_best,
+                    is_cancelled=lambda: is_cancelled(run_id),
+                    on_fold_progress=on_fold,
+                    log_every_pct=log_every_pct,
+                    mode=mode,
+                    prefetch_cb=_prefetch_cb,
+                    runtime=runtime_cfg,
+                )
+                kwargs = _attach_common_kwargs(kwargs)
+                resA = run_pair_study(**kwargs)
+
+                bestA = resA.get("best", {}) or {}
+                scoreA = _to_float(bestA.get("score"), 0.0)
+                paramsA = dict(bestA.get("params") or {})
+                comboA, metaA, _ = _extract_choices_and_meta_from_params(paramsA)
+                if comboA:
+                    combo_scores.append((scoreA, comboA, metaA))
+
+                _pub(
+                    run_id,
+                    {
+                        "type": "stage_best",
+                        "stage": "A",
+                        "pair": {"symbol": sym, "interval": iv},
+                        "score": scoreA,
+                        "combo": {
+                            "choices": comboA,
+                            "meta": metaA,
+                        },
+                        "mode": mode,
+                    },
+                )
+
+            if not combo_scores:
+                _pub(
+                    run_id,
+                    {
+                        "type": "stage_fallback",
+                        "pair": {"symbol": sym, "interval": iv},
+                        "mode": mode,
+                    },
+                )
+                kwargs = dict(
+                    session_factory=_db,
+                    run_id=run_id,
+                    symbol=sym,
+                    interval=iv,
+                    cv=cv,
+                    end=end,
+                    space_meta=space_meta,
+                    objective_cfg=oc,
+                    search={
+                        "n_trials": n_trials_default,
+                        "seed": seed_default,
+                        **(
+                            {"timeout_sec": timeout_sec_opt}
+                            if timeout_sec_opt is not None
+                            else {}
+                        ),
+                    },
+                    storage_dir=".cache/optuna",
+                    on_trial_update=on_trial,
+                    on_best_update=on_best,
+                    is_cancelled=lambda: is_cancelled(run_id),
+                    on_fold_progress=on_fold,
+                    log_every_pct=log_every_pct,
+                    mode=mode,
+                    prefetch_cb=_prefetch_cb,
+                    runtime=runtime_cfg,
+                )
+                kwargs = _attach_common_kwargs(kwargs)
+                result = run_pair_study(**kwargs)
+                best = result.get("best", {}) or {}
+            else:
+                combo_scores.sort(key=lambda x: x[0], reverse=True)
+                picked: List[Dict[str, Any]] = []
+                seen_lbl = set()
+                for _, cmb_choices, cmb_meta in combo_scores:
+                    lbl = _choice_str(cmb_choices)
+                    if lbl in seen_lbl:
+                        continue
+                    picked.append({"choices": cmb_choices, "meta": cmb_meta})
+                    seen_lbl.add(lbl)
+                    if len(picked) >= max(1, top_k_combos):
+                        break
+
+                _pub(
+                    run_id,
+                    {
+                        "type": "stage_end",
+                        "stage": "A",
+                        "pair": {"symbol": sym, "interval": iv},
+                        "picked": picked,
+                        "mode": mode,
+                    },
+                )
+
+                best_overall: Optional[Dict[str, Any]] = None
+                best_score = float("-inf")
+
+                for j, item in enumerate(picked, start=1):
+                    if is_cancelled(run_id):
+                        break
+
+                    combo = item.get("choices", {})
+                    metaC = item.get("meta", {})
+
+                    space_B = _lock_choices(space_meta, combo, meta=metaC)
+                    _pub(
+                        run_id,
+                        {
+                            "type": "stage_begin",
+                            "stage": "B",
+                            "pair": {"symbol": sym, "interval": iv},
+                            "combo": {
+                                "choices": combo,
+                                "meta": metaC,
+                            },
+                            "rank": j,
+                            "of": len(picked),
+                            "mode": mode,
+                        },
+                    )
+
+                    kwargs = dict(
+                        session_factory=_db,
+                        run_id=f"{run_id}:B{j}",
+                        symbol=sym,
+                        interval=iv,
+                        cv=cv,
+                        end=end,
+                        space_meta=space_B,
+                        objective_cfg=oc,
+                        search={
+                            "n_trials": stage_b_trials,
+                            "seed": seed_default + 1000 + j,
+                            **(
+                                {"timeout_sec": timeout_sec_opt}
+                                if timeout_sec_opt is not None
+                                else {}
+                            ),
+                        },
+                        storage_dir=".cache/optuna",
+                        on_trial_update=on_trial,
+                        on_best_update=on_best,
+                        is_cancelled=lambda: is_cancelled(run_id),
+                        on_fold_progress=on_fold,
+                        log_every_pct=log_every_pct,
+                        mode=mode,
+                        prefetch_cb=_prefetch_cb,
+                        runtime=runtime_cfg,
+                    )
+                    kwargs = _attach_common_kwargs(kwargs)
+                    resB = run_pair_study(**kwargs)
+                    bestB = resB.get("best", {}) or {}
+                    scoreB = _to_float(bestB.get("score"), 0.0)
+
+                    _pub(
+                        run_id,
+                        {
+                            "type": "stage_best",
+                            "stage": "B",
+                            "pair": {"symbol": sym, "interval": iv},
+                            "score": scoreB,
+                            "combo": {
+                                "choices": combo,
+                                "meta": metaC,
+                            },
+                            "mode": mode,
+                        },
+                    )
+
+                    if scoreB > best_score:
+                        best_score = scoreB
+                        best_overall = {"best": bestB}
+
+                final_best = (best_overall or {}).get("best", {}) or {}
+                best = final_best
+
+        elif strategy in ("fast", "deep"):
+            trials = n_trials_default if strategy == "fast" else max(
+                n_trials_default, 400
+            )
+            search_ss: Dict[str, Any] = {
+                "n_trials": trials,
+                "seed": seed_default,
+            }
+            if timeout_sec_opt is not None:
+                search_ss["timeout_sec"] = timeout_sec_opt
+            if strategy == "deep":
+                if eps_choice > 0:
+                    search_ss["eps_choice"] = eps_choice
+                if bootstrap_from_history:
+                    pri = _load_choice_priors(db, sym, iv)
+                    if pri:
+                        search_ss["priors"] = pri
+
+            kwargs = dict(
+                session_factory=_db,
+                run_id=run_id,
+                symbol=sym,
+                interval=iv,
+                cv=cv,
+                end=end,
+                space_meta=space_meta,
+                objective_cfg=oc,
+                search=search_ss,
+                storage_dir=".cache/optuna",
+                on_trial_update=on_trial,
+                on_best_update=on_best,
+                is_cancelled=lambda: is_cancelled(run_id),
+                on_fold_progress=on_fold,
+                log_every_pct=log_every_pct,
+                mode=mode,
+                prefetch_cb=_prefetch_cb,
+                runtime=runtime_cfg,
+            )
+            kwargs = _attach_common_kwargs(kwargs)
+            result = run_pair_study(**kwargs)
+            best = result.get("best", {}) or {}
+        else:
+            # single-stage default
+            kwargs = dict(
+                session_factory=_db,
+                run_id=run_id,
+                symbol=sym,
+                interval=iv,
+                cv=cv,
+                end=end,
+                space_meta=space_meta,
+                objective_cfg=oc,
+                search={
+                    "n_trials": n_trials_default,
+                    "seed": seed_default,
+                    **(
+                        {"timeout_sec": timeout_sec_opt}
+                        if timeout_sec_opt is not None
+                        else {}
+                    ),
+                },
+                storage_dir=".cache/optuna",
+                on_trial_update=on_trial,
+                on_best_update=on_best,
+                is_cancelled=lambda: is_cancelled(run_id),
+                on_fold_progress=on_fold,
+                log_every_pct=log_every_pct,
+                mode=mode,
+                prefetch_cb=_prefetch_cb,
+                runtime=runtime_cfg,
+            )
+            kwargs = _attach_common_kwargs(kwargs)
+            result = run_pair_study(**kwargs)
+            best = result.get("best", {}) or {}
+
+        # Persist OptResult bila ada best
+        if best:
+            _persist_opt_results(
+                db,
+                run_id,
+                sym,
+                iv,
+                best.get("params", {}) or {},
+                best.get("folds", []) or [],
+                best.get("extra"),
+                )
+
+        # Simpan incremental state
+        if incr_enabled and last_end is not None:
+            _save_pair_state(
+                sym,
+                iv,
+                {
+                    "last_end": last_end,
+                    "space_hash": space_hash,
+                    "catalog_version": catalog_version,
+                    "run_id": run_id,
+                },
+            )
+
+        # SSE pair_done
+        _pub(
+            run_id,
+            {
+                "type": "pair_done",
+                "pair": {"symbol": sym, "interval": iv},
+                "idx": pair_idx,
+                "total": pair_total,
+                "best": best,
+                "mode": mode,
+            },
+        )
+
+        # (Opsional) update progress di OptRun (baik sukses maupun error/skip)
+        try:
+            _update_progress(
+                db,
+                run_id,
+                pair_done_inc=1,
+                best={"symbol": sym, "interval": iv, **(best or {})}
+                if best
+                else None,
+            )
+        except Exception:
+            pass
+
+        return {
+            "symbol": sym,
+            "interval": iv,
+            "best": best,
+            "skipped": False,
+            "last_end": last_end,
+        }
+
+    except SoftTimeLimitExceeded:
+        _pub(
+            run_id,
+            {
+                "type": "pair_error",
+                "pair": {"symbol": sym, "interval": iv},
+                "error": "SoftTimeLimitExceeded",
+            },
+        )
+        # walaupun timeout, tetap naikkan progress supaya konsisten
+        try:
+            _update_progress(db, run_id, pair_done_inc=1, best=None)
+        except Exception:
+            pass
+        return {
+            "symbol": sym,
+            "interval": iv,
+            "best": None,
+            "skipped": True,
+            "error": "time_limit",
+        }
+    except Exception as e:
+        _pub(
+            run_id,
+            {
+                "type": "pair_error",
+                "pair": {"symbol": sym, "interval": iv},
+                "error": f"{type(e).__name__}: {e}",
+            },
+        )
+        # error per pair juga tetap dihitung selesai untuk progress
+        try:
+            _update_progress(db, run_id, pair_done_inc=1, best=None)
+        except Exception:
+            pass
+        return {
+            "symbol": sym,
+            "interval": iv,
+            "best": None,
+            "skipped": True,
+            "error": f"{type(e).__name__}: {e}",
+        }
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
+# =====================================================================================
+# Celery Task finalizer: dijalankan otomatis oleh chord setelah semua pair selesai
+# =====================================================================================
+
+@celery_app.task(name="task_finalize_wfo")
+def task_finalize_wfo(
+        pair_results: List[Dict[str, Any]],
+        run_id: str,
+        body_v2: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Dipanggil otomatis oleh Celery chord setelah SEMUA task_run_wfo_pair selesai.
+
+    pair_results = list hasil dari masing-masing task_run_wfo_pair:
+      {
+        "symbol": "...",
+        "interval": "...",
+        "best": {...} | None,
+        "skipped": bool,
+        "last_end": "..."
+      }
+
+    Job:
+    - Mark OptRun.status = done
+    - Kumpulkan best per pair
+    - Publish preset ke IndicatorPresetCurrent
+    - Update OptRun.metrics_json.publish & publish_info_json
+    """
+    db = _db()
+    updated_state: Dict[str, Any] = {
+        "ok": False,
+        "run_id": run_id,
+        "status": "running",
+        "reason": "init",
+        "error": None,
+        "pairs": {
+            "total": len(list(body_v2.get("symbols") or []))
+                     * len(list(body_v2.get("intervals") or [])),
+            "done": len(pair_results or []),
+        },
+        "best_samples": [],
+        "publish": None,
+    }
+
+    try:
+        publish_cfg = dict(body_v2.get("publish") or {})
+        preset_name = publish_cfg.get("preset_name")
+        per_regime = bool(publish_cfg.get("per_regime", False))
+
+        incr_body = dict(body_v2.get("incremental") or {})
+        incr_enabled = bool(incr_body.get("enabled", True))
+
+        # Info ke UI bahwa kita masuk fase finalisasi
+        _pub(
+            run_id,
+            {
+                "type": "status",
+                "status": "finalizing",
+                "run_id": run_id,
+            },
+        )
+
+        # Mark run di DB sebagai done (high-level)
+        row = (
+            db.execute(select(m.OptRun).where(m.OptRun.run_id == run_id))
+            .scalar_one_or_none()
+        )
+        if row:
+            row.status = "done"
+            row.ended_at = _now_wib()
+            row.updated_at = _now_wib()
+            db.commit()
+
+        # Kumpulkan "best" per pair untuk publish preset
+        best_rows_for_publish: List[Dict[str, Any]] = []
+
+        for res in pair_results or []:
+            if not isinstance(res, dict):
+                continue
+
+            sym = res.get("symbol")
+            iv = res.get("interval")
+            best = res.get("best") or {}
+
+            if not sym or not iv or not best:
+                continue
+
+            params = _json_sanitize((best.get("params") or {})) or {}
+            if not params:
+                continue
+
+            choices_map, _ = _extract_choices_from_params(params)
+
+            best_rows_for_publish.append(
+                {
+                    "symbol": sym,
+                    "interval": iv,
+                    "params": params,
+                    "group_choices_json": choices_map or None,
+                }
+            )
+
+            # Simpan sample kecil untuk debug/insight
+            best_safe = dict(best)
+            if "params" in best_safe:
+                best_safe["params"] = _safe_params(best_safe.get("params") or {})
+            updated_state["best_samples"].append(
+                {"symbol": sym, "interval": iv, **best_safe}
+            )
+
+        # Mulai fase publish preset
+        _pub(
+            run_id,
+            {
+                "type": "publish_begin",
+                "run_id": run_id,
+                "preset_name": preset_name,
+                "per_regime": per_regime,
+            },
+        )
+
+        publish_info = {
+            "ok": False,
+            "note": None,
+            "preset_name": preset_name,
+            "per_regime": per_regime,
+        }
+        saved = 0
+
+        try:
+            from backend.db.presets_dao import (
+                bulk_upsert_indicator_presets_from_opt_top,
+            )  # type: ignore
+
+            if best_rows_for_publish:
+                with SessionLocal() as sdb:
+                    saved = bulk_upsert_indicator_presets_from_opt_top(
+                        sdb,
+                        top_rows=best_rows_for_publish,
+                        base_preset_name=preset_name,
+                        run_id=run_id,
+                        per_regime=per_regime,
+                        default_author="wfo",
+                    )
+                    sdb.commit()
+
+                publish_info.update(
+                    {
+                        "ok": saved > 0,
+                        "note": f"saved={int(saved)}",
+                    }
+                )
+            else:
+                # Tidak ada best baru. Kalau incremental mode ON, ini bukan error.
+                if incr_enabled:
+                    publish_info.update(
+                        {"ok": True, "note": "no new bars; preset unchanged"}
+                    )
+                else:
+                    publish_info.update(
+                        {"ok": False, "note": "no top rows to publish"}
+                    )
+        except Exception as e:
+            publish_info.update(
+                {"ok": False, "note": f"presets_dao error: {type(e).__name__}: {e}"}
+            )
+
+        # Broadcast hasil publish
+        if publish_info["ok"]:
+            _pub(run_id, {"type": "publish_ok", **publish_info})
+        else:
+            _pub(run_id, {"type": "publish_error", **publish_info})
+
+        # Update OptRun.metrics_json.publish + publish_info_json
+        try:
+            row = (
+                db.execute(select(m.OptRun).where(m.OptRun.run_id == run_id))
+                .scalar_one_or_none()
+            )
+            if row:
+                mets = dict(row.metrics_json or {})
+                mets["publish"] = {
+                    "ok": bool(publish_info.get("ok")),
+                    "note": publish_info.get("note"),
+                    "preset_name": preset_name,
+                    "per_regime": per_regime,
+                    "saved": int(saved or 0),
+                    "at": _now_wib().isoformat(),
+                }
+                row.metrics_json = mets
+                row.published_at = _now_wib()
+                row.publish_info_json = publish_info
+                row.updated_at = _now_wib()
+                db.commit()
+        except Exception:
+            pass
+
+        updated_state["ok"] = True
+        updated_state["status"] = "done"
+        updated_state["reason"] = "done"
+        updated_state["publish"] = publish_info
+
+        _pub(run_id, {"type": "status", "status": "done", "run_id": run_id})
+        return updated_state
+
+    except Exception as e:
+        msg = f"{type(e).__name__}: {e}"
+        tb = _shrink_text(traceback.format_exc(), 12000)
+
+        # Catat error di OptRun.metrics_json
+        try:
+            row = (
+                db.execute(select(m.OptRun).where(m.OptRun.run_id == run_id))
+                .scalar_one_or_none()
+            )
+            if row:
+                mets = dict(row.metrics_json or {})
+                mets["error"] = msg
+                mets["traceback"] = tb
+                row.metrics_json = mets
+                row.status = "failed"
+                row.updated_at = _now_wib()
+                row.ended_at = _now_wib()
+                db.commit()
+        except Exception:
+            pass
+
+        updated_state["ok"] = False
+        updated_state["status"] = "failed"
+        updated_state["reason"] = "error"
+        updated_state["error"] = msg
+        updated_state["traceback"] = tb
+        _pub(run_id, {"type": "error", "run_id": run_id, "error": msg})
+        return updated_state
+
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
+# =====================================================================================
 # Public sync helper: run WFO tanpa Celery (untuk test / CLI)
 # =====================================================================================
 
@@ -1703,29 +2744,117 @@ def run_wfo_v2(run_id: str, body_v2: Dict[str, Any]) -> Dict[str, Any]:
     Jalankan WFO V2 secara sinkron tanpa Celery.
 
     Cocok untuk:
-    - test_incremental_flow.py
+    - tools/test_incremental_flow.py (bila mau non-Celery)
     - script CLI lokal (tanpa worker Celery)
+
+    Di sini tetap memanggil _start_wfo_impl yang SEQUENTIAL per pair.
     """
     return _start_wfo_impl(run_id, body_v2, task_id=None)
 
 
 # =====================================================================================
-# Celery Task wrapper: start WFO (V2 payload)
+# Celery Task wrapper: start WFO (V2 payload) - ORKESTRATOR CHORD
 # =====================================================================================
 
 @celery_app.task(name="task_start_wfo")
 def task_start_wfo(run_id: str, body_v2: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Orkestrator WFO multi-pair (V2) via Celery.
+    Orkestrator WFO multi-pair (V2) via Celery chord.
 
-    Wrapper tipis yang memanggil _start_wfo_impl() sehingga
-    logika utama bisa di-reuse oleh run_wfo_v2() untuk testing.
+    Desain:
+    - _ensure_run_header() → set OptRun.status='running', progress.pair_total
+    - Broadcast SSE 'status=started'
+    - Buat group(task_run_wfo_pair.s(...)) untuk semua (symbol, interval)
+    - Bungkus dengan chord(...)(task_finalize_wfo.s(run_id, body_v2))
+      sehingga setelah SEMUA pair selesai:
+        * task_finalize_wfo akan:
+            - gabungkan hasil per pair,
+            - update OptRun.metrics_json,
+            - publish preset.
     """
     try:
         tid = current_task.request.id  # type: ignore[attr-defined]
     except Exception:
-        tid = None
-    return _start_wfo_impl(run_id, body_v2, task_id=tid)
+        tid = str(uuid.uuid4())
+
+    symbols: List[str] = list(body_v2.get("symbols") or [])
+    intervals: List[str] = list(body_v2.get("intervals") or [])
+
+    # Pastikan OptRun header ada + progress pair_total
+    db = _db()
+    try:
+        _ensure_run_header(db, run_id, body_v2)
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+    # Beritahu UI bahwa WFO sudah start
+    _pub(run_id, {"type": "status", "status": "started", "run_id": run_id})
+
+    jobs = []
+    pair_idx = 0
+    pair_total = len(symbols) * len(intervals)
+
+    for sym in symbols:
+        for iv in intervals:
+            pair_idx += 1
+            jobs.append(
+                task_run_wfo_pair.s(
+                    run_id,
+                    body_v2,
+                    sym,
+                    iv,
+                    pair_idx,
+                    pair_total,
+                )
+            )
+
+    if jobs:
+        # Jalankan semua pair secara paralel di worker berbeda,
+        # lalu otomatis panggil task_finalize_wfo di akhir.
+        ch = chord(jobs)(task_finalize_wfo.s(run_id, body_v2))
+
+        # Simpan id chord aggregator untuk revoke_run()
+        _set_task_id(run_id, ch.id)
+
+        return {
+            "run_id": run_id,
+            "task_id": ch.id,
+            "status": "started",
+            "via": "celery_chord",
+            "sse": True,
+        }
+    else:
+        # Tidak ada pasangan symbol-interval -> langsung mark done
+        db = _db()
+        try:
+            row = (
+                db.execute(select(m.OptRun).where(m.OptRun.run_id == run_id))
+                .scalar_one_or_none()
+            )
+            if row:
+                row.status = "done"
+                row.ended_at = _now_wib()
+                row.updated_at = _now_wib()
+                db.commit()
+        finally:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+        _pub(run_id, {"type": "status", "status": "done", "run_id": run_id})
+        _set_task_id(run_id, tid)
+
+        return {
+            "run_id": run_id,
+            "task_id": tid,
+            "status": "done",
+            "via": "no_pairs",
+            "sse": True,
+        }
 
 
 # =====================================================================================

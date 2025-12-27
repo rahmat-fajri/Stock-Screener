@@ -119,6 +119,62 @@ def _utc_iso(dt: Optional[datetime] = None) -> str:
 
 
 # ============================================================
+# Runtime safeguards: clamp & guard max_workers
+# ============================================================
+try:
+    _CPU_COUNT = os.cpu_count() or 1
+except Exception:
+    _CPU_COUNT = 1
+
+# Env override untuk limit maksimal worker per-run (opsional)
+# Misal: export WFO_MAX_WORKERS=4
+_WFO_MAX_WORKERS_ENV = os.getenv("WFO_MAX_WORKERS", "").strip()
+try:
+    _WFO_MAX_WORKERS_ENV_INT: Optional[int] = int(_WFO_MAX_WORKERS_ENV) if _WFO_MAX_WORKERS_ENV else None
+except Exception:
+    _WFO_MAX_WORKERS_ENV_INT = None
+
+# Default & hard cap
+_WFO_DEFAULT_MAX_WORKERS = 4          # default soft-limit per run
+_WFO_HARD_MAX_WORKERS = 32           # batas keras (safety, walau env minta besar)
+
+
+def _clamp_max_workers(runtime: Dict[str, Any]) -> int:
+    """
+    Clamp runtime['max_workers'] ke batas aman:
+    - minimal 1
+    - maksimal: min(WFO_MAX_WORKERS env / CPU / default / hard cap)
+    """
+    raw = runtime.get("max_workers", 1)
+    try:
+        n = int(raw)
+    except Exception:
+        n = 1
+
+    if n <= 0:
+        n = 1
+
+    # Hitung limit efektif
+    # 1) Jika ada env WFO_MAX_WORKERS → pakai itu (dengan hard cap)
+    # 2) Kalau tidak, limit = min(cpu_count, default)
+    if _WFO_MAX_WORKERS_ENV_INT is not None and _WFO_MAX_WORKERS_ENV_INT > 0:
+        limit = _WFO_MAX_WORKERS_ENV_INT
+    else:
+        # jangan otomatis paksa semua core; default min(cpu, 4)
+        limit = min(max(1, _CPU_COUNT), _WFO_DEFAULT_MAX_WORKERS)
+
+    # Pastikan tidak melebihi hard cap
+    if limit > _WFO_HARD_MAX_WORKERS:
+        limit = _WFO_HARD_MAX_WORKERS
+
+    if n > limit:
+        n = limit
+
+    runtime["max_workers"] = n
+    return n
+
+
+# ============================================================
 # Pydantic models (V2 only, clean)
 # ============================================================
 class WFOCV(BaseModel):
@@ -175,7 +231,7 @@ class WFOPublish(BaseModel):
 class WFORuntime(BaseModel):
     ensure_fetch_before_wfo: bool = True
     feature_cache_dir: Optional[str] = ".cache/feature_cache"
-    max_workers: int = 1
+    max_workers: int = 1  # ⚠️ akan di-clamp di router via _clamp_max_workers
     lookback_bars: int = 600
     cache_prices: bool = True
     save_opt_results: bool = True
@@ -188,6 +244,9 @@ class WFOIncremental(BaseModel):
     enabled: bool = True
     allow_backfill_days: int = 90
     hard_rebuild_if_catalog_major_changed: bool = True
+    # Tambahan flag untuk kontrol ketat delta-only (dipakai UI & core)
+    only_delta: Optional[bool] = None
+    reject_full_rebuild: Optional[bool] = None
 
 
 class WFOBodyV2(BaseModel):
@@ -257,6 +316,7 @@ def start_wfo(body: WFOBodyV2) -> Dict[str, Any]:
       via build_search_space_from_indicators(...).
     - Field hybrid/advanced di 'search' diteruskan apa adanya (passthrough).
     - Dengan n_trials=None & weights=None, core akan menerapkan default per-mode.
+    - runtime.max_workers dari UI akan di-clamp ke batas aman (_clamp_max_workers).
     """
     if _task_start is None:
         raise HTTPException(status_code=500, detail="Core-based Celery task not available")
@@ -265,6 +325,11 @@ def start_wfo(body: WFOBodyV2) -> Dict[str, Any]:
 
     # Normalisasi body → dict
     body_dict: Dict[str, Any] = body.model_dump()
+
+    # ======== Clamp max_workers (guard dari UI) ========
+    runtime_cfg = body_dict.get("runtime") or {}
+    _clamp_max_workers(runtime_cfg)
+    body_dict["runtime"] = runtime_cfg
 
     # ======== Normalisasi pilihan indikator dari UI ========
     # Prioritas: indicators_by_group (baru) → indicators (bisa dict/list)
@@ -341,6 +406,7 @@ def start_wfo(body: WFOBodyV2) -> Dict[str, Any]:
 def resume_run(run_id: str) -> Dict[str, Any]:
     """
     Resume WFO run dengan body yang sama (diambil dari Redis).
+    - Body lama akan tetap di-clamp ulang untuk max_workers (jaga safety)
     """
     if _task_start is None:
         raise HTTPException(status_code=500, detail="Core-based Celery task not available")
@@ -348,6 +414,14 @@ def resume_run(run_id: str) -> Dict[str, Any]:
     body_json = _load_body(run_id)
     if not body_json:
         raise HTTPException(status_code=404, detail="run body not found; cannot resume")
+
+    # Clamp max_workers juga untuk run lama (supaya mengikuti limit terbaru)
+    if isinstance(body_json, dict):
+        runtime_cfg = body_json.get("runtime") or {}
+        _clamp_max_workers(runtime_cfg)
+        body_json["runtime"] = runtime_cfg
+        # Simpan ulang agar resume berikutnya pakai nilai yang sudah aman
+        _save_body(run_id, body_json)
 
     try:
         # Re-enqueue dengan body identik → worker wajib meng-handle resume/incremental
